@@ -6,6 +6,8 @@
  * supplying it overrides the child route.
  */
 
+import { statSync } from "node:fs";
+
 export const name = "command-review";
 
 /** Requires the command registry and the subagent seam. */
@@ -59,6 +61,22 @@ function tokenize(input) {
     tokens.push(match[1] ?? match[2] ?? match[3]);
   }
   return tokens;
+}
+
+/**
+ * True when the value names an existing file. Used to recover the
+ * `/review --model <doc>` slip: greedy flag parsing ate the document path
+ * as the flag value. Directories do not count — a model id is never a
+ * directory, but neither is a directory a reviewable document.
+ * @param {string} value candidate path.
+ * @returns {boolean} whether value is an existing file.
+ */
+function isExistingFile(value) {
+  try {
+    return statSync(value).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -192,12 +210,27 @@ export function apply(ctx) {
       const effortFlag = takeFlag(argv, ["effort"]);
       const outputFlag = takeFlag(argv, ["output"]);
 
+      // `/review --model <doc>`: greedy parsing ate the document path as
+      // the flag value. When no doc positional remains and the value names
+      // an existing file, hand it back as the positional and open the
+      // picker. Anything else keeps the previous error paths below.
+      let modelValue = modelFlag;
+      if (
+        modelValue !== undefined
+        && modelValue !== ""
+        && argv.length === 0
+        && isExistingFile(modelValue)
+      ) {
+        argv.unshift(modelValue);
+        modelValue = "";
+      }
+
       let providerOverride;
       let modelOverride;
       let modelCarriesProvider = false;
       if (providerFlag !== undefined) providerOverride = providerFlag;
-      if (modelFlag !== undefined && modelFlag !== "") {
-        const { provider: flagProvider, model: flagModel } = splitRoute(modelFlag);
+      if (modelValue !== undefined && modelValue !== "") {
+        const { provider: flagProvider, model: flagModel } = splitRoute(modelValue);
         if (flagProvider !== undefined) {
           providerOverride = flagProvider;
           modelOverride = flagModel;
@@ -251,9 +284,10 @@ export function apply(ctx) {
       const extra = argv.join(" ").trim();
       const outputPath = outputFlag === undefined ? `${docPath}.review.md` : outputFlag;
 
-      // Bare `--model` (valueless, or `--model=`): resolve the route
-      // interactively now that the document path is known.
-      if (modelFlag === "") {
+      // Bare `--model` (valueless, `--model=`, or recovered from a
+      // swallowed document path): resolve the route interactively now
+      // that the document path is known.
+      if (modelValue === "") {
         const picked = await pickModelRoute(ctx, invocation, docPath);
         if (picked.error !== undefined) {
           return { kind: "error", text: picked.error };

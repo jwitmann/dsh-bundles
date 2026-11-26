@@ -15,10 +15,14 @@ do the review. Two unambiguous spellings:
 /review --model -- docs/thisdocument.md
 ```
 
-Note: `--model` followed directly by a value still consumes it greedily, so
-`/review --model docs/thisdocument.md` reads `docs/thisdocument.md` as the
-model and then reports a missing document path. Put a bare `--model` last,
-before `--`, or use `--model=<value>` when the value is explicit.
+Note: `--model` followed directly by a value still consumes it greedily,
+but if nothing else remains and that value names an existing file, it is
+treated as the document path and the picker opens — so
+`/review --model docs/thisdocument.md` does what you meant. A value that
+names no file keeps the previous behaviour: it is read as the model
+(a missing document path, or an invalid `--model` value for absolute paths).
+When the value is an explicit model, prefer `--model=<value>` to avoid the
+ambiguity entirely.
 
 Examples:
 

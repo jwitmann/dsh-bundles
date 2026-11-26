@@ -2,6 +2,9 @@
  * Smoke test for the /review command handler (no test runner in this
  * workspace, so this script is the suite). Exits non-zero on failure.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { apply } from "../dsh-command-review/index.js";
 
 let handler;
@@ -266,8 +269,65 @@ ctx.llm = realLlm;
 ctx.userQuestions = realUserQuestions;
 pickerChecks++;
 
+let slipChecks = 0;
+
+// `/review --model <doc>` slip: the greedy flag ate an existing file, so the
+// value is handed back as the doc path and the picker opens.
+const slipDir = mkdtempSync(join(tmpdir(), "review-slip-"));
+const slipDoc = join(slipDir, "slip.md");
+writeFileSync(slipDoc, "# slip\n");
+askImpl = async () => ({ answers: [{ id: "model", selected: ["P/M"] }] });
+const viaSlip = await run(` --model ${slipDoc}`);
+if (
+  viaSlip.res.kind !== "success"
+  || !viaSlip.res.text.includes("P/M")
+  || !viaSlip.res.text.includes(slipDoc)
+  || !(viaSlip.spec?.prompt?.[0]?.text ?? "").includes(slipDoc)
+  || viaSlip.spec?.agentOptions?.provider !== "P"
+  || viaSlip.spec?.agentOptions?.model !== "M"
+) {
+  failures++;
+  console.error(
+    `FAIL --model slip => ${viaSlip.res.kind}: ${(viaSlip.res.text ?? "").split("\n")[0]}`,
+  );
+}
+slipChecks++;
+
+// The `--model=<doc>` form recovers the same way.
+askImpl = async () => ({ answers: [{ id: "model", selected: ["Q/N"] }] });
+const viaSlipEq = await run(` --model=${slipDoc}`);
+if (
+  viaSlipEq.res.kind !== "success"
+  || !viaSlipEq.res.text.includes("Q/N")
+  || !viaSlipEq.res.text.includes(slipDoc)
+  || viaSlipEq.spec?.agentOptions?.provider !== "Q"
+  || viaSlipEq.spec?.agentOptions?.model !== "N"
+) {
+  failures++;
+  console.error(
+    `FAIL --model= slip => ${viaSlipEq.res.kind}: ${(viaSlipEq.res.text ?? "").split("\n")[0]}`,
+  );
+}
+slipChecks++;
+
+// An existing directory is not a document: still a usage error, no spawn.
+const viaDir = await run(` --model ${slipDir}`);
+if (
+  viaDir.res.kind !== "error"
+  || !viaDir.res.text.includes("Invalid --model/--provider value")
+  || viaDir.spec !== null
+) {
+  failures++;
+  console.error(
+    `FAIL --model dir => ${viaDir.res.kind}: ${(viaDir.res.text ?? "").split("\n")[0]}`,
+  );
+}
+slipChecks++;
+
+rmSync(slipDir, { recursive: true, force: true });
+
 if (failures > 0) {
   console.error(`${failures} failure(s)`);
   process.exit(1);
 }
-console.log(`ALL PASS (${cases.length + 1 + pickerChecks} checks)`);
+console.log(`ALL PASS (${cases.length + 1 + pickerChecks + slipChecks} checks)`);
