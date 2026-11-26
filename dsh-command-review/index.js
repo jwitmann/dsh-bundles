@@ -9,10 +9,10 @@
 export const name = "command-review";
 
 /** Requires the command registry and the subagent seam. */
-export const inject = ["commands", "subagents"];
+export const inject = ["commands", "subagents", "llm", "userQuestions"];
 
 const USAGE =
-  "Usage: /review [--model provider/model | model] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]";
+  "Usage: /review [--model [provider/model | model]] [--provider <provider>] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]";
 
 /**
  * Remove one `--flag value` / `--flag=value` occurrence from argv.
@@ -62,6 +62,113 @@ function tokenize(input) {
 }
 
 /**
+ * Split a `provider/model` route value into its segments.
+ * @param {string} value route value, with or without a provider prefix.
+ * @returns {{ provider: string|undefined, model: string }} provider when prefixed, otherwise only model.
+ */
+function splitRoute(value) {
+  if (value.includes("/")) {
+    const [provider, ...rest] = value.split("/");
+    return { provider, model: rest.join("/") };
+  }
+  return { provider: undefined, model: value };
+}
+
+/**
+ * Interactively resolve a bare `--model` into a provider/model route by
+ * listing the host's advertised models and asking the user to pick one.
+ * Per-provider listing failures are isolated: the provider is skipped.
+ * @param {object} ctx plugin context carrying the `llm` and `userQuestions` seams.
+ * @param {object} invocation command invocation carrying agent and signal.
+ * @param {string} docPath document being reviewed (names the question).
+ * @returns {Promise<{ provider?: string, model?: string, error?: string }>} picked route or failure.
+ */
+async function pickModelRoute(ctx, invocation, docPath) {
+  const llm = ctx.llm;
+  const userQuestions = ctx.userQuestions;
+  if (
+    llm === undefined
+    || typeof llm.listProviders !== "function"
+    || typeof llm.listModels !== "function"
+    || userQuestions === undefined
+    || typeof userQuestions.ask !== "function"
+  ) {
+    return {
+      error: `Interactive model picker is unavailable in this host; pass --model explicitly.\n${USAGE}`,
+    };
+  }
+
+  let providers = [];
+  try {
+    const listed = await llm.listProviders();
+    if (Array.isArray(listed)) providers = listed;
+  } catch {
+    providers = [];
+  }
+  const options = [];
+  for (const provider of providers) {
+    let models = [];
+    try {
+      const listed = await llm.listModels(provider.id);
+      if (Array.isArray(listed)) models = listed;
+    } catch {
+      continue;
+    }
+    for (const model of models ?? []) {
+      options.push({
+        label: `${provider.id}/${model.id}`,
+        description: `${model.name ?? model.id} (${provider.name ?? provider.id})`,
+      });
+    }
+  }
+  if (options.length === 0) {
+    return { error: `No models are available to pick from; pass --model explicitly.\n${USAGE}` };
+  }
+
+  let answer;
+  try {
+    answer = await userQuestions.ask({
+      questions: [{ id: "model", question: `Which model should review ${docPath}?`, options }],
+      ...(invocation.agent !== undefined ? { agent: invocation.agent } : {}),
+      signal: invocation.signal,
+    });
+  } catch (error) {
+    const code =
+      error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "ASK_ABORTED" || (error instanceof Error && error.name === "AbortError")) {
+      return { error: "Model pick cancelled; nothing was started." };
+    }
+    if (code === "NO_PROVIDER") {
+      return {
+        error: `Interactive model picker is unavailable in this frontend; pass --model explicitly.\n${USAGE}`,
+      };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return { error: `Model pick failed: ${message}` };
+  }
+
+  const answers = Array.isArray(answer?.answers) ? answer.answers : [];
+  const [first] = answers;
+  const raw = first?.selected?.[0] ?? first?.custom ?? "";
+  if (typeof raw !== "string") {
+    return { error: "Model pick failed: unexpected answer shape." };
+  }
+  const value = raw.trim();
+  if (value === "") {
+    return { error: "No model selected; nothing was started." };
+  }
+  const { provider: pickedProvider, model: pickedModel } = splitRoute(value);
+  const provider = pickedProvider?.trim();
+  const model = pickedModel.trim();
+  if ((provider !== undefined && provider === "") || model === "") {
+    return {
+      error: `Invalid model selection ${JSON.stringify(value)}; pick a listed option or type provider/model.\n${USAGE}`,
+    };
+  }
+  return provider === undefined ? { model } : { provider, model };
+}
+
+/**
  * Register `/review` on the composed command registry.
  * @param {import('@deepseek-ai/cordis').Context} ctx plugin context.
  * @returns {() => void} disposer.
@@ -70,7 +177,9 @@ export function apply(ctx) {
   return ctx.commands.register({
     name: "review",
     description: "Review a document in a subagent, optionally on another model",
-    input: { hint: "[--model provider/model] [--output file] <doc-path> [-- extra instructions]" },
+    input: {
+      hint: "[--model [provider/model | model]] [--provider <provider>] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]",
+    },
     handler: async invocation => {
       const raw = invocation.rawInput.trim();
       if (raw === "") {
@@ -87,14 +196,14 @@ export function apply(ctx) {
       let modelOverride;
       let modelCarriesProvider = false;
       if (providerFlag !== undefined) providerOverride = providerFlag;
-      if (modelFlag !== undefined) {
-        if (modelFlag.includes("/")) {
-          const [p, ...rest] = modelFlag.split("/");
-          providerOverride = p;
-          modelOverride = rest.join("/");
+      if (modelFlag !== undefined && modelFlag !== "") {
+        const { provider: flagProvider, model: flagModel } = splitRoute(modelFlag);
+        if (flagProvider !== undefined) {
+          providerOverride = flagProvider;
+          modelOverride = flagModel;
           modelCarriesProvider = true;
         } else {
-          modelOverride = modelFlag;
+          modelOverride = flagModel;
         }
       }
       if (
@@ -141,6 +250,26 @@ export function apply(ctx) {
       if (argv[0] === "--") argv.shift();
       const extra = argv.join(" ").trim();
       const outputPath = outputFlag === undefined ? `${docPath}.review.md` : outputFlag;
+
+      // Bare `--model` (valueless, or `--model=`): resolve the route
+      // interactively now that the document path is known.
+      if (modelFlag === "") {
+        const picked = await pickModelRoute(ctx, invocation, docPath);
+        if (picked.error !== undefined) {
+          return { kind: "error", text: picked.error };
+        }
+        if (picked.provider !== undefined) providerOverride = picked.provider;
+        if (picked.model !== undefined) {
+          modelOverride = picked.model;
+          if (picked.provider !== undefined) modelCarriesProvider = true;
+        }
+        if (providerFlag !== undefined && providerFlag !== "" && modelCarriesProvider) {
+          return {
+            kind: "error",
+            text: `--provider conflicts with --model provider/model; use one or the other.\n${USAGE}`,
+          };
+        }
+      }
 
       /** @type {import('@deepseek-ai/dsh-agent').AgentOptions | undefined} */
       let agentOptions;

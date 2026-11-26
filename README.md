@@ -8,8 +8,8 @@ bundle; each bundle is self-contained and installed into the profile by path.
 
 - `dsh-command-review/` — `/review` slash command: delegates document review
   to a `spawn` subagent, optionally on another model
-  (`/review [--model provider/model | model] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]`).
-  See its `README.md` for usage. Installed as `@local/dsh-command-review`.
+  (`/review [--model [provider/model | model]] [--provider <provider>] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]`).
+  Bare `--model` opens an interactive model picker. See its `README.md` for usage. Installed as `@local/dsh-command-review`.
 
 ## Install / update a bundle
 

@@ -3,8 +3,22 @@
 Adds `/review` to dsh-tui.
 
 ```text
-/review [--model provider/model | model] [--provider <provider>] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]
+/review [--model [provider/model | model]] [--provider <provider>] [--effort <effort>] [--output <file>] <doc-path> [-- extra instructions]
 ```
+
+Bare `--model` (no value) opens an interactive model picker instead of
+erroring. It lists the host's advertised models and asks which one should
+do the review. Two unambiguous spellings:
+
+```text
+/review docs/thisdocument.md --model
+/review --model -- docs/thisdocument.md
+```
+
+Note: `--model` followed directly by a value still consumes it greedily, so
+`/review --model docs/thisdocument.md` reads `docs/thisdocument.md` as the
+model and then reports a missing document path. Put a bare `--model` last,
+before `--`, or use `--model=<value>` when the value is explicit.
 
 Examples:
 
@@ -19,7 +33,9 @@ Behaviour:
 - Starts a `spawn` subagent whose prompt tells it to read the document with its filesystem tools and write a review document.
   Default output is `<doc-path>.review.md`; override with `--output <file>`.
 - Omitting `--model` inherits the current session route (current provider/model/effort).
+- Bare `--model` asks which advertised model to use (single-select question, Esc cancels); the pick overrides provider and model, and combines with `--effort` / `--output` as usual.
 - `--model provider/model` overrides both; `--model <model-id>` keeps the current provider and overrides only the model.
 - `--provider <provider-id>` keeps the current model and overrides only the provider; it conflicts with `--model provider/model` (use one or the other).
+  Combined with bare `--model`, pick or type a model-only value: a provider-qualified pick conflicts with `--provider` the same way.
 - `--effort <effort>` overrides only the reasoning effort.
 - Returns immediately with `Started subagent <name>`; the child's completion notice delivers the result to the parent session.
