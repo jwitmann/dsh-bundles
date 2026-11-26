@@ -43,3 +43,9 @@ Behaviour:
   Combined with bare `--model`, pick or type a model-only value: a provider-qualified pick conflicts with `--provider` the same way.
 - `--effort <effort>` overrides only the reasoning effort.
 - Returns immediately with `Started subagent <name>`; the child's completion notice delivers the result to the parent session.
+
+## Updating
+
+After re-adding the bundle in Plugins, open a fresh session before testing:
+the Plugins row (and `/plugin`) shows the *installed* version, but the
+running session keeps the handler it loaded at startup.
